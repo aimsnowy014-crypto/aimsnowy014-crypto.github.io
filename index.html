@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Neural Network Explorable Mind</title>
+    <!-- Load Tailwind CSS for styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load Three.js for 3D rendering -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- Load OrbitControls for manual camera navigation -->
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <style>
+        /* Custom CSS for a dark, engaging experience */
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #0d1117;
+            font-family: 'Inter', sans-serif;
+            color: #e2e8f0;
+        }
+        #info-box {
+            position: absolute;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            padding: 12px 20px;
+            background-color: rgba(30, 41, 59, 0.9); /* Slate-800 equivalent */
+            border-radius: 12px;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
+            text-align: center;
+            font-size: 1.1rem;
+            font-weight: 500;
+            z-index: 10;
+            transition: opacity 0.5s ease-in-out;
+        }
+        canvas {
+            display: block;
+        }
+        .message-content {
+            white-space: pre-wrap;
+            font-size: 1.1rem;
+            line-height: 1.6;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Instructions and Status -->
+    <div id="info-box">Use touch/mouse to zoom, pan, and orbit the brain. Click any floating icon to reveal its message!</div>
+
+    <!-- Message Reveal Modal -->
+    <div id="message-modal" class="fixed inset-0 bg-gray-900 bg-opacity-95 hidden flex items-center justify-center p-8 z-20">
+        <div class="bg-gray-800 p-8 rounded-xl shadow-2xl max-w-lg w-full transform scale-100 transition-transform duration-500" id="modal-content">
+            <h2 class="text-3xl font-bold mb-4 text-yellow-400" id="modal-title"></h2>
+            <div class="message-content text-gray-200" id="modal-message-body"></div>
+            <button onclick="hideModal()" class="mt-6 w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg transition duration-200 shadow-md hover:shadow-lg">
+                Close and Continue Exploring
+            </button>
+        </div>
+    </div>
+
+    <!-- The Three.js Canvas will be appended here -->
+    <div id="container"></div>
+
+    <script type="module">
+        // --- 1. FIREBASE & AUTH BOILERPLATE (REQUIRED FOR CANVAS ENVIRONMENT) ---
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        let db = null;
+        let auth = null;
+        let app = null;
+
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        if (firebaseConfig) {
+            // Minimal initialization required by the environment
+            app = initializeApp(firebaseConfig);
+            db = getFirestore(app);
+            auth = getAuth(app);
+            
+            (async () => {
+                try {
+                    if (initialAuthToken) {
+                        await signInWithCustomToken(auth, initialAuthToken);
+                    } else {
+                        await signInAnonymously(auth);
+                    }
+                } catch (error) {
+                    console.error("Firebase Auth Error:", error);
+                }
+            })();
+        }
+        // --- END FIREBASE BOILERPLATE ---
+
+
+        // --- 2. THREE.JS SETUP AND STATE ---
+
+        let scene, camera, renderer, container, controls;
+        let brainParticles, messageObjects = [];
+        let clock = new THREE.Clock();
+        
+        // Variables for fixing the click/tap issue with OrbitControls
+        let tapPosition = new THREE.Vector2();
+        const TAP_THRESHOLD = 5; // Pixels threshold for detecting a tap vs. a drag
+        const ICON_COUNT = 40; // Total number of floating icons is now 40
+
+        const INFO_BOX = document.getElementById('info-box');
+        const MESSAGE_MODAL = document.getElementById('message-modal');
+        
+        // Utility function to shuffle an array (Fisher-Yates algorithm)
+        function shuffleArray(array) {
+            for (let i = array.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [array[i], array[j]] = [array[j], array[i]];
+            }
+        }
+
+        // --- 40 UNIQUE PERSONALIZED MESSAGES ---
+        const MESSAGE_TEMPLATES = [
+            { title: "1. I love you so much", body: "I love you so much you don't need to worry about me leaving you babyy." },
+            { title: "2. The Best Baby", body: "I don't even think about cheating cuz my baby is just the best😙." },
+            { title: "3. I really love you", body: "I really love you babyy" },
+            { title: "4. Our 1st Monthsary", body: "this is our 1st monthsary sana maging memorable sayo tong ginawa kopo babyy." },
+            { title: "5. My Beautiful Princess", body: "mahirap man hanapin mga message ko dito but all of it tell that you're so beautiful my princess 🤭." },
+            { title: "6. Until the End", body: "I really hope that we stay together and have more memories together until the end babyy." },
+            { title: "7. A Life and Family with You", body: "I really hope to have a good life and a family with you po babyy." },
+            { title: "8. Sorry for Everything", body: "sorry sa mga nagawa koo sayo babyy." },
+            { title: "9. Mahal na Mahal Kita", body: "mahal na mahal kita po babyy." },
+            { title: "10. Thank You for Your Support", body: "salamat sa pag suporta sakin po kahit na kulit-kulit ko HAHAHAHAHA." },
+            { title: "11. My Loving GF", body: "thank you baby sa pagiging mapagmahal na gf po sakin." },
+            { title: "12. Choosing to Fix It", body: "salamat kasi po mas pinipili mo na ayusin natin ang lahat babyy." },
+            { title: "13. Thank You for Choosing Me", body: "thank you so much po dahil pinili moko." },
+            { title: "14. So Beautiful", body: "You're so beautiful my babyyy." },
+            { title: "15. Ignore the Bashers", body: "don't mind those who bash you babyy inggit kang sila." },
+            { title: "16. 1 Month Together", body: "if binabasa mona to ibigsabihin 1 month na tayo babyy." },
+            { title: "17. Loved You from the Start", body: "kahit saglit lang ako nanligaw baby salamat kasi minahal mo padin ako ng sobra po babyy." },
+            { title: "18. Improving for You", body: "mas mag iimprove pako para sayo babyyy." },
+            { title: "19. Caring for Me", body: "salamat sa pagiging maalaga sakin pooo." },
+            { title: "20. Forgiveness and Love", body: "babyy salamat dahil pinili at pinatawad mo padin po ako kahit na nasasaktan kita dati po sorry talaga babyy and mahal na mahal kita po." },
+            { title: "21. Hi babyy! More Messages", body: "Hi babyy! madami pamo message wag ka mainip po ha? HAHAHAHHAHA" },
+            { title: "22. Color to My Life", body: "baby thank you for bringing a color to my life po babyy!" },
+            { title: "23. Easing the Pain", body: "nung dayna nag chat ako sayo nun before ako manligaw down na down talaga ako pero thank you kasi pinagaan mopo agad yung nararamdaman ko babyy." },
+            { title: "24. Seizing the Day", body: "ngayon araw baby sulitin po natin to kasi kakabawi palang natin kasi nung mga nakaraan puro tampo tayo and I know baby kasalanan kopo yun kaya sorry babyy." },
+            { title: "25. Surprise Gift", body: "sana po na surprise ka baby ito lang kasi kaya kong ibigay sayo for now po eh." },
+            { title: "26. Built Just for You", body: "this gift might not be that special but I build this just for you babyy." },
+            { title: "27. Always with You", body: "thank you baby and I'll always be with you po so tell me kapag may problema kapo babyy Iloveyouuu." },
+            { title: "28. Thank You for Being Kind", body: "thank you for being kind with me baby kahit na minsan inaaway moko po HAHAHAHAHAHAH" },
+            { title: "29. Treated Right", body: "thank you po kasi literal na sayo kolang nararanasan yung alam mopo yun yung pagtrato ng tama baby." },
+            { title: "30. Worth the Sulking", body: "kahit na sinusungitan moko ok lang sulit naman babyy HAHHAAHAH." },
+            { title: "31. So Cute", body: "sobrang cute mopo babyy" },
+            { title: "32. I Love You So Much", body: "Iloveyousomuch babyy" },
+            { title: "33. Future Photo Memories", body: "soon baby kapag marami na tayong memories like magkasama na tayo iibahin ko yan parang nakalutan yung mga pic natin po." },
+            { title: "34. Helping Each Other", body: "I hope baby na sana sa lahat ng gagawin natin tulungan natin yung isa't-isa imbis na sirain natin baby." },
+            { title: "35. Don't Get Tired", body: "I hope you don't get tired of me baby☹️." },
+            { title: "36. Small Gift", body: "sobrang unti lang neto baby kumpars sa mga pinaramdam mopo sakin baby." },
+            { title: "37. Thank You So Muchh", body: "Thank you so muchh babyy" },
+            { title: "38. More Creations", body: "I'll make more of this para mas marami tayong mga memories babyy HAHHAHAHAHA" },
+            { title: "39. Lesson Learned", body: "png 39 na message nato baby sana bago mo matapos mga message kopo may matutunan ka na lesson" },
+            { title: "40. Thoughts of You", body: "ito yung nga thoughts na pumapasok sa isip kopo kapag naiisip kita and you're so beautiful babyy." },
+        ];
+        
+        shuffleArray(MESSAGE_TEMPLATES); // Randomize the order for initial placement
+
+
+        // --- 3. CORE 3D FUNCTIONS ---
+
+        function init() {
+            container = document.getElementById('container');
+
+            // Scene setup
+            scene = new THREE.Scene();
+            scene.fog = new THREE.Fog(0x0d1117, 100, 300); // Dark fog
+
+            // Camera setup
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 0, 150); // Initial far view
+
+            // Renderer setup
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            container.appendChild(renderer.domElement);
+            
+            // Orbit Controls (Manual Navigation)
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.target.set(0, 0, 0); // Always look at the center
+            controls.enableDamping = true; // smooth rotation
+            controls.dampingFactor = 0.05;
+            controls.screenSpacePanning = false;
+            controls.minDistance = 5; // Prevent zooming inside the brain
+            controls.maxDistance = 200; // Allow zooming far out
+
+            // Lighting
+            const ambientLight = new THREE.AmbientLight(0x404040, 5); 
+            scene.add(ambientLight);
+            const pointLight = new THREE.PointLight(0xffffff, 100, 200);
+            pointLight.position.set(50, 50, 50);
+            scene.add(pointLight);
+
+            createBrain();
+            createMessageCloud();
+
+            // Event Listeners - FIX: Use pointerdown/pointerup for reliable clicking with OrbitControls
+            window.addEventListener('resize', onWindowResize);
+            renderer.domElement.addEventListener('pointerdown', onPointerDown);
+            renderer.domElement.addEventListener('pointerup', onPointerUp);
+        }
+        
+        // --- Pointer Functions for reliable tapping/clicking ---
+        function onPointerDown(event) {
+            // Record the starting position of the pointer
+            tapPosition.x = event.clientX;
+            tapPosition.y = event.clientY;
+        }
+
+        function onPointerUp(event) {
+            // Check if the mouse moved significantly between down and up
+            const deltaX = Math.abs(event.clientX - tapPosition.x);
+            const deltaY = Math.abs(event.clientY - tapPosition.y);
+
+            if (deltaX < TAP_THRESHOLD && deltaY < TAP_THRESHOLD) {
+                // This was a tap/click, not a drag/orbit
+                handleTap(event);
+            }
+        }
+        // -----------------------------------------------------------
+
+        function createBrain() {
+            // Central network (Sphere geometry with many particles)
+            const geometry = new THREE.IcosahedronGeometry(30, 4);
+            const material = new THREE.PointsMaterial({
+                color: 0x00ffff, // Cyan/Aqua color for neural network
+                size: 1.5,
+                blending: THREE.AdditiveBlending,
+                transparent: true,
+                sizeAttenuation: true
+            });
+
+            brainParticles = new THREE.Points(geometry, material);
+            scene.add(brainParticles);
+
+            // Optional: Add a simple wireframe sphere
+            const wireframe = new THREE.WireframeGeometry(new THREE.IcosahedronGeometry(30, 2));
+            const line = new THREE.LineSegments(wireframe, new THREE.LineBasicMaterial({
+                color: 0x00ffff,
+                transparent: true,
+                opacity: 0.1
+            }));
+            scene.add(line);
+        }
+
+        function createMessageCloud() {
+            const messagesGroup = new THREE.Group();
+            scene.add(messagesGroup);
+            messageObjects = []; // Reset the list of clickable objects
+
+            // Target Pink Color for all messages
+            const PINK_COLOR = 0xff4081; 
+            const CLOUD_RADIUS = 70; 
+
+            for (let i = 0; i < ICON_COUNT; i++) {
+                let geometry;
+                const type = Math.random();
+                let mesh;
+
+                if (type < 0.33) {
+                    // Envelope (Box)
+                    geometry = new THREE.BoxGeometry(4, 3, 0.5);
+                } else if (type < 0.66) {
+                    // Chat Bubble (Simple Cube)
+                    geometry = new THREE.BoxGeometry(3, 3, 0.5);
+                } else {
+                    // Dot/Sparkle (Icosahedron)
+                    geometry = new THREE.IcosahedronGeometry(1.5, 0);
+                }
+                
+                // Create the mesh with the specified pink color
+                mesh = new THREE.Mesh(geometry, new THREE.MeshPhongMaterial({
+                    color: PINK_COLOR,
+                    emissive: PINK_COLOR,
+                    emissiveIntensity: type < 0.66 ? 0.1 : 0.5, // Dots glow a bit brighter
+                    blending: type >= 0.66 ? THREE.AdditiveBlending : THREE.NormalBlending
+                }));
+
+                
+                // Position randomly in a sphere around the brain, pushed slightly away
+                mesh.position.set(
+                    (Math.random() - 0.5) * CLOUD_RADIUS * 2,
+                    (Math.random() - 0.5) * CLOUD_RADIUS * 2,
+                    (Math.random() - 0.5) * CLOUD_RADIUS * 2
+                ).normalize().multiplyScalar(Math.random() * CLOUD_RADIUS + 30); 
+                
+                mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+                
+                // Assign a unique message data to the mesh from the shuffled array
+                const uniqueMessage = MESSAGE_TEMPLATES[i]; 
+                
+                mesh.userData = { 
+                    isClickable: true,
+                    title: uniqueMessage.title,
+                    message: uniqueMessage.body,
+                    // Store the original material and color to revert when closed
+                    originalMaterial: mesh.material.clone() 
+                };
+
+                messagesGroup.add(mesh);
+                messageObjects.push(mesh); // Add to the array for raycasting
+            }
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // This function handles a confirmed tap event to prevent false clicks during orbiting
+        function handleTap(event) {
+            event.preventDefault();
+
+            // Check if the modal is currently open and block interaction with the 3D scene
+            if (!MESSAGE_MODAL.classList.contains('hidden')) {
+                return;
+            }
+
+            // Raycasting to detect taps on 3D objects
+            const raycaster = new THREE.Raycaster();
+            const mouse = new THREE.Vector2();
+
+            // Calculate mouse position in normalized device coordinates (-1 to +1)
+            mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = - (event.clientY / window.innerHeight) * 2 + 1;
+
+            raycaster.setFromCamera(mouse, camera);
+
+            // Check intersection with all message objects
+            const intersects = raycaster.intersectObjects(messageObjects);
+            
+            if (intersects.length > 0) {
+                // Get the closest intersecting object
+                const clickedObject = intersects[0].object;
+                if (clickedObject.userData.isClickable) {
+                    
+                    // HIGHLIGHT: Create a new material to make it glow yellow/amber
+                    const highlightMaterial = new THREE.MeshLambertMaterial({
+                        color: 0xfcd34d, 
+                        emissive: 0xfcd34d,
+                        emissiveIntensity: 1.5,
+                        blending: THREE.AdditiveBlending
+                    });
+                    
+                    // Temporarily replace the material to highlight
+                    clickedObject.material = highlightMaterial;
+                    
+                    // Show the unique message modal
+                    showModal(clickedObject.userData.title, clickedObject.userData.message, clickedObject);
+                }
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const delta = clock.getDelta();
+            const elapsedTime = clock.getElapsedTime();
+
+            // 1. Brain/Particle Animation
+            if (brainParticles) {
+                brainParticles.rotation.y += 0.001;
+                brainParticles.scale.setScalar(1 + Math.sin(elapsedTime * 2) * 0.02);
+            }
+
+            // 2. Floating Messages Cloud Animation
+            if (messageObjects.length > 0) {
+                 messageObjects.forEach(mesh => {
+                    // Rotate slowly
+                    mesh.rotation.y += 0.01 * delta;
+                    // Individual float up/down movement
+                    mesh.position.y += Math.sin(elapsedTime * 0.2 + mesh.id) * 0.005; 
+                });
+            }
+
+            // Update controls for smooth orbiting/panning
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        // --- 4. UI FUNCTIONS ---
+        
+        function showModal(title, message, clickedMesh) {
+            document.getElementById('modal-title').innerText = title;
+            document.getElementById('modal-message-body').innerText = message;
+            
+            // Store the original material and the mesh to revert when closed
+            MESSAGE_MODAL.userData = { clickedMesh };
+
+            MESSAGE_MODAL.classList.remove('hidden');
+            MESSAGE_MODAL.classList.add('flex');
+            INFO_BOX.style.opacity = '0';
+        }
+
+        window.hideModal = function() {
+            const { clickedMesh } = MESSAGE_MODAL.userData;
+            
+            if (clickedMesh && clickedMesh.userData.originalMaterial) {
+                 // Revert the material back to its original state
+                clickedMesh.material.dispose(); // Clean up old material
+                clickedMesh.material = clickedMesh.userData.originalMaterial;
+            }
+            
+            MESSAGE_MODAL.classList.add('hidden');
+            MESSAGE_MODAL.classList.remove('flex');
+            INFO_BOX.style.opacity = '1';
+        }
+
+        // Initialize on window load
+        window.onload = function () {
+            init();
+            animate();
+        };
+
+    </script>
+
+</body>
+</html>
+
